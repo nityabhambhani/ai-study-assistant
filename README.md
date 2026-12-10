@@ -1,136 +1,152 @@
 # AI Study Assistant
 
-An LLM-powered learning application built with **Python**, **Streamlit**, and the **Google Gemini API**.
+An AI-powered learning application built with **Python, Streamlit, and Google Gemini API**. Generate explanations, practice quizzes, structured revision notes, and interactive flashcards from a single application.
 
-## Features
+## 🚀 Live Demo
 
-1. **AI Tutor**: Explain academic topics at your chosen level and style with key takeaways and follow-up questions.
-2. **Quiz Generator**: Generate multiple-choice questions (MCQs) with randomized answer order, scoring, and explanations.
-3. **Notes Generator**: Create structured, downloadable revision notes grounded in your topic or supplied study material.
-4. **Flashcard Generator**: Generate question-and-answer, definition, or concept-explanation cards with reveal, shuffle, and deck navigation controls.
+**[Try AI Study Assistant](https://ai-study-assistant-2026.streamlit.app/)**
 
-## Tech Stack
+**[View Source Code on GitHub](https://github.com/nityabhambhani/ai-study-assistant)**
 
-- **Language**: Python 3.13
-- **Frontend**: Streamlit (`streamlit>=1.68.0`)
-- **LLM SDK**: Google Gemini API (`google-genai>=3.8.0`)
-- **Configuration**: `python-dotenv>=1.0.1`
-- **Testing**: Python `unittest` and Streamlit `AppTest`
+## ✨ Features
 
-## Project Structure
+### 1. AI Tutor
+- Understand academic topics with AI-generated explanations.
+- Choose your learning level and explanation style.
+- Get key takeaways and follow-up questions.
+
+### 2. Quiz Generator
+- Generate multiple-choice questions (MCQs).
+- Randomized answer order.
+- Interactive scoring and answer explanations.
+
+### 3. Notes Generator
+- Generate structured revision notes.
+- Create notes from a topic or supplied study material.
+- Download generated notes for future reference.
+
+### 4. Flashcard Generator
+- Generate Question & Answer, Definition, and Concept Explanation cards.
+- Reveal answers interactively.
+- Shuffle cards and navigate through the deck.
+
+## 🛠️ Tech Stack
+
+| Technology | Purpose |
+|---|---|
+| Python 3.13 | Core programming language |
+| Streamlit | Web application interface |
+| Google Gemini API | AI-powered content generation |
+| Google Gen AI SDK | Gemini API integration |
+| python-dotenv | Environment configuration |
+| unittest | Automated testing |
+| Streamlit AppTest | UI smoke testing |
+
+## 📁 Project Structure
 
 ```text
 ai_study_assistant/
-├── .env.example                # Template for environment variables
-├── .gitignore                  # Git ignore rules
-├── README.md                   # Project documentation
-├── requirements.txt            # Python dependencies
-├── app.py                      # Main Streamlit entry point
 ├── config/
-│   ├── __init__.py
-│   └── settings.py             # Environment & app configuration
+│   └── settings.py
 ├── core/
-│   ├── __init__.py
-│   └── llm_client.py           # Gemini API client wrapper
+│   └── llm_client.py
 ├── data/
-│   └── .gitkeep                # Placeholder for local data directory
 ├── features/
-│   ├── __init__.py             # Feature page registry
-│   ├── flashcard_generator.py  # Flashcard Generator module
-│   ├── home.py                 # Welcome dashboard module
-│   ├── notes_generator.py      # Notes Generator module
-│   ├── quiz_generator.py       # Quiz Generator module
-│   ├── structured_output.py    # Structured response parsing helpers
-│   ├── tutor.py                # AI Tutor module
-│   └── ui_helpers.py           # Shared UI helper functions
+│   ├── tutor.py
+│   ├── quiz_generator.py
+│   ├── notes_generator.py
+│   ├── flashcard_generator.py
+│   ├── structured_output.py
+│   ├── ui_helpers.py
+│   └── home.py
 ├── prompts/
-│   └── __init__.py             # Prompt builders
-└── tests/
-    ├── __init__.py
-    ├── test_generation.py      # Unit tests for Gemini client, prompts, and parsers
-    └── test_ui_smoke.py        # Streamlit AppTest UI smoke tests
+│   └── __init__.py
+├── tests/
+│   ├── test_generation.py
+│   └── test_ui_smoke.py
+├── app.py
+├── requirements.txt
+├── .env.example
+└── README.md
 ```
 
-## Setup Instructions
+## ⚙️ Local Setup
 
-### 1. Navigate to the project folder
+### 1. Clone the repository
 
-```powershell
-cd ai_study_assistant
+```bash
+git clone https://github.com/nityabhambhani/ai-study-assistant.git
+cd ai-study-assistant
 ```
 
-### 2. Create and activate a virtual environment
+### 2. Create a virtual environment
 
-Create `.venv` if it does not exist yet:
-
-```powershell
+```bash
 python -m venv .venv
 ```
 
-Activate `.venv`:
+Activate it:
 
-- **PowerShell (Windows):**
-  ```powershell
-  .\.venv\Scripts\Activate.ps1
-  ```
-- **Command Prompt (Windows):**
-  ```cmd
-  .venv\Scripts\activate.bat
-  ```
-- **Git Bash (Windows):**
-  ```bash
-  source .venv/Scripts/activate
-  ```
-- **macOS / Linux:**
-  ```bash
-  source .venv/bin/activate
-  ```
+**Windows PowerShell**
+```powershell
+.\.venv\Scripts\Activate.ps1
+```
+
+**macOS / Linux**
+```bash
+source .venv/bin/activate
+```
 
 ### 3. Install dependencies
 
-```powershell
+```bash
 python -m pip install -r requirements.txt
 ```
 
-### 4. Configure your API key
+### 4. Configure the Gemini API key
 
-1. Copy `.env.example` to `.env`:
-   - **PowerShell:**
-     ```powershell
-     Copy-Item .env.example .env
-     ```
-   - **macOS / Linux / Git Bash:**
-     ```bash
-     cp .env.example .env
-     ```
-2. Open `.env` and replace `your_gemini_api_key_here` with your real Gemini API key.
+Create a `.env` file using `.env.example` as a template.
 
-> Never hardcode API keys in Python files or commit `.env` or `.streamlit/secrets.toml` to Git.
+```env
+GEMINI_API_KEY=your_gemini_api_key_here
+```
+
+Replace the placeholder with your own API key.
 
 ### 5. Run the application
 
-```powershell
+```bash
 python -m streamlit run app.py
 ```
 
-## Using the Study Tools
+Open the local URL displayed in your terminal.
 
-- Add a valid `GEMINI_API_KEY` to `.env` before generating AI content. Without it, the dashboard and forms still open, and generation pages explain how to configure the key.
-- The AI Tutor, Quiz Generator, Notes Generator, and Flashcard Generator send your entered topic or study text to Gemini. Structured responses are validated before they are displayed.
-- The application does not save generated results to disk; download any generated notes you want to keep.
+## 🧪 Running Tests
 
-## Tests
+Run the automated test suite:
 
-Run the unit and UI smoke tests from the project root (with `.venv` activated):
-
-```powershell
+```bash
 python -m unittest discover -s tests -v
+```
+
+Check installed dependencies:
+
+```bash
 python -m pip check
 ```
 
-Or on Windows without activating `.venv` first:
+## 🔐 Security
 
-```powershell
-.\.venv\Scripts\python.exe -m unittest discover -s tests -v
-.\.venv\Scripts\python.exe -m pip check
-```
+- API keys are stored in environment variables or Streamlit Secrets.
+- Sensitive configuration files are excluded through `.gitignore`.
+- Never commit `.env` files or expose API keys publicly.
+
+## 👩‍💻 Author
+
+**Nitya Bhambhani**
+
+[GitHub](https://github.com/nityabhambhani)
+
+---
+
+*Built to make learning more interactive, structured, and accessible with Generative AI.*
