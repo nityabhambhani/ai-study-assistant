@@ -150,3 +150,19 @@ python -m pip check
 ---
 
 *Built to make learning more interactive, structured, and accessible with Generative AI.*
+## 📸 Application Screenshots
+
+### Home Dashboard
+![Home Dashboard](screenshots/home.png)
+
+### AI Tutor
+![AI Tutor](screenshots/ai-tutor.png)
+
+### Quiz Generator
+![Quiz Generator](screenshots/quiz-generator.png)
+
+### Notes Generator
+![Notes Generator](screenshots/notes-generator.png)
+
+### Flashcard Generator
+![Flashcard Generator](screenshots/flashcard-generator.png)
