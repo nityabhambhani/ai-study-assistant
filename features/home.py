@@ -30,8 +30,8 @@ def render() -> None:
 
     st.markdown("### Explore Modules")
     st.write(
-        "Choose a tool below or from the sidebar. Add a Gemini API key in `.env` "
-        "to generate explanations, quizzes, notes, and flashcards."
+        "Choose a tool below or from the sidebar to get started. "
+        "Learn smarter with AI-powered explanations, quizzes, notes, and flashcards."
     )
 
     columns = st.columns(2, gap="medium")
