@@ -4,18 +4,23 @@ import json
 import os
 import random
 import unittest
+from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
 from unittest.mock import Mock, patch
 
 import httpx2 as httpx
 from google.genai import _interactions_errors, types
 from streamlit.errors import StreamlitSecretNotFoundError
 
-from config.settings import get_gemini_api_key
+from config.settings import GeminiAPIKeyLookupError, get_gemini_api_key
 from core.llm_client import (
     DEFAULT_MODEL,
     DEFAULT_TIMEOUT_SECONDS,
+    RETRY_INITIAL_DELAY_SECONDS,
+    RETRY_MAX_DELAY_SECONDS,
     TRANSIENT_HTTP_STATUS_CODES,
     GeminiAPIError,
+    _retry_delay_seconds,
     generate_text,
 )
 from features.flashcard_generator import parse_flashcard_response, shuffle_flashcards
@@ -71,6 +76,18 @@ class SettingsTests(unittest.TestCase):
         ):
             self.assertIsNone(get_gemini_api_key())
 
+    def test_get_gemini_api_key_surfaces_unexpected_secret_lookup_errors(self) -> None:
+        broken_secrets = Mock()
+        broken_secrets.get.side_effect = RuntimeError("secret backend failed")
+        with (
+            patch.dict(os.environ, {"GEMINI_API_KEY": ""}, clear=False),
+            patch("streamlit.secrets", broken_secrets),
+        ):
+            with self.assertRaisesRegex(
+                GeminiAPIKeyLookupError, "Unable to read GEMINI_API_KEY"
+            ):
+                get_gemini_api_key()
+
 
 class GeminiClientTests(unittest.TestCase):
     def test_generate_text_uses_json_mode_defaults_and_closes_client(self) -> None:
@@ -86,7 +103,7 @@ class GeminiClientTests(unittest.TestCase):
 
         self.assertEqual(result, '{"ok": true}')
         options = client_factory.call_args.kwargs["http_options"]
-        self.assertEqual(options.retry_options.attempts, 2)
+        self.assertEqual(options.retry_options.attempts, 1)
         self.assertEqual(
             options.retry_options.http_status_codes, TRANSIENT_HTTP_STATUS_CODES
         )
@@ -106,6 +123,23 @@ class GeminiClientTests(unittest.TestCase):
             patch("core.llm_client.genai.Client") as client_factory,
         ):
             with self.assertRaisesRegex(GeminiAPIError, "GEMINI_API_KEY"):
+                generate_text("Explain photosynthesis")
+
+        client_factory.assert_not_called()
+
+    def test_generate_text_surfaces_secret_lookup_failure(self) -> None:
+        with (
+            patch(
+                "core.llm_client.get_gemini_api_key",
+                side_effect=GeminiAPIKeyLookupError(
+                    "Unable to read GEMINI_API_KEY from Streamlit secrets."
+                ),
+            ),
+            patch("core.llm_client.genai.Client") as client_factory,
+        ):
+            with self.assertRaisesRegex(
+                GeminiAPIError, "Unable to read GEMINI_API_KEY"
+            ):
                 generate_text("Explain photosynthesis")
 
         client_factory.assert_not_called()
@@ -157,9 +191,10 @@ class GeminiClientTests(unittest.TestCase):
         self.assertEqual(result, '{"questions":[]}')
         client_factory.assert_called_once()
         options = client_factory.call_args.kwargs["http_options"]
-        self.assertEqual(options.retry_options.attempts, 2)
-        self.assertEqual(options.retry_options.initial_delay, 0.5)
-        self.assertEqual(options.retry_options.max_delay, 2.0)
+        self.assertEqual(options.retry_options.attempts, 1)
+        self.assertEqual(
+            options.retry_options.http_status_codes, TRANSIENT_HTTP_STATUS_CODES
+        )
         client.interactions.create.assert_called_once_with(
             api_version="v1beta",
             model=DEFAULT_MODEL,
@@ -184,12 +219,13 @@ class GeminiClientTests(unittest.TestCase):
                 json_mode=True,
                 request_timeout_seconds=180,
                 retry_attempts=2,
+                total_timeout_seconds=185,
             )
 
         self.assertEqual(result, '{"cards":[]}')
         self.assertEqual(
             client_factory.call_args.kwargs["http_options"].retry_options.attempts,
-            2,
+            1,
         )
         client.interactions.create.assert_called_once()
         self.assertEqual(
@@ -214,7 +250,7 @@ class GeminiClientTests(unittest.TestCase):
                 ),
                 "network error",
                 "raw connection failure",
-                2,
+                1,
             ),
             (
                 _interactions_errors.RateLimitError(
@@ -224,7 +260,7 @@ class GeminiClientTests(unittest.TestCase):
                 ),
                 "rate limit",
                 "raw 429 payload",
-                1,
+                2,
             ),
             (
                 _interactions_errors.AuthenticationError(
@@ -263,6 +299,52 @@ class GeminiClientTests(unittest.TestCase):
             self.assertEqual(client.interactions.create.call_count, expected_calls)
             client.close.assert_called_once()
 
+    def test_retry_delay_is_exponential_and_bounded(self) -> None:
+        self.assertEqual(
+            _retry_delay_seconds(1, RuntimeError()),
+            RETRY_INITIAL_DELAY_SECONDS,
+        )
+        self.assertEqual(
+            _retry_delay_seconds(2, RuntimeError()),
+            RETRY_INITIAL_DELAY_SECONDS * 2,
+        )
+        self.assertEqual(
+            _retry_delay_seconds(3, RuntimeError()),
+            RETRY_MAX_DELAY_SECONDS,
+        )
+        self.assertEqual(
+            _retry_delay_seconds(10, RuntimeError()),
+            RETRY_MAX_DELAY_SECONDS,
+        )
+
+    def test_retry_delay_honors_retry_after_and_caps_server_values(self) -> None:
+        request = httpx.Request("POST", "https://example.invalid/interactions")
+        for header, expected_delay in (("1", 1.0), ("30", RETRY_MAX_DELAY_SECONDS)):
+            response = httpx.Response(
+                429,
+                headers={"Retry-After": header},
+                request=request,
+            )
+            error = _interactions_errors.RateLimitError(
+                "rate limited",
+                response=response,
+                body=None,
+            )
+            self.assertEqual(_retry_delay_seconds(1, error), expected_delay)
+
+        future_date = datetime.now(timezone.utc) + timedelta(seconds=30)
+        response = httpx.Response(
+            429,
+            headers={"Retry-After": format_datetime(future_date, usegmt=True)},
+            request=request,
+        )
+        error = _interactions_errors.RateLimitError(
+            "rate limited",
+            response=response,
+            body=None,
+        )
+        self.assertEqual(_retry_delay_seconds(1, error), RETRY_MAX_DELAY_SECONDS)
+
     def test_generate_text_handles_empty_and_blocked_responses(self) -> None:
         empty_client = Mock()
         empty_client.interactions.create.return_value = Mock(
@@ -288,32 +370,33 @@ class GeminiClientTests(unittest.TestCase):
             with self.assertRaisesRegex(GeminiAPIError, "blocked"):
                 generate_text("Explain photosynthesis")
 
-    def test_sdk_retry_behavior_retries_transient_once_and_never_retries_auth(self) -> None:
-        def run_with_handler(handler):
+    def test_http_retries_transient_statuses_but_not_ambiguous_failures(self) -> None:
+        def run_with_handler(handler, sleep_calls=None, **generate_kwargs):
             http_client = httpx.Client(transport=httpx.MockTransport(handler))
-            fast_options = types.HttpOptions(
+            no_sdk_retry_options = types.HttpOptions(
                 httpx_client=http_client,
                 retry_options=types.HttpRetryOptions(
-                    attempts=2,
-                    initial_delay=0.01,
-                    max_delay=0.02,
+                    attempts=1,
                     http_status_codes=TRANSIENT_HTTP_STATUS_CODES,
                 ),
             )
             with (
                 patch("core.llm_client.get_gemini_api_key", return_value="test-key"),
-                patch("core.llm_client._build_http_options", return_value=fast_options),
-                patch("core.llm_client.time.sleep"),
+                patch(
+                    "core.llm_client._build_http_options",
+                    return_value=no_sdk_retry_options,
+                ),
+                patch("core.llm_client.time.sleep") as sleep,
             ):
-                return generate_text("Explain photosynthesis")
+                try:
+                    return generate_text(
+                        "Explain photosynthesis", **generate_kwargs
+                    )
+                finally:
+                    if sleep_calls is not None:
+                        sleep_calls.extend(call.args[0] for call in sleep.call_args_list)
 
-        # 429 once then success -> 2 total attempts
-        rate_limit_calls: list[int] = []
-
-        def transient_then_ok(request: httpx.Request) -> httpx.Response:
-            rate_limit_calls.append(1)
-            if len(rate_limit_calls) == 1:
-                return httpx.Response(429, json={"error": {"message": "rate limit"}})
+        def success_response() -> httpx.Response:
             return httpx.Response(
                 200,
                 json={
@@ -328,41 +411,129 @@ class GeminiClientTests(unittest.TestCase):
                 },
             )
 
-        self.assertEqual(run_with_handler(transient_then_ok), "Recovered answer")
-        self.assertEqual(len(rate_limit_calls), 2)
+        for status_code in (500, 502, 503, 504, 529):
+            calls: list[int] = []
 
-        # Persistent 429 -> max 2 total attempts, then RateLimit error
-        always_429_calls: list[int] = []
+            def transient_then_ok(
+                _request: httpx.Request, code: int = status_code
+            ) -> httpx.Response:
+                self.assertEqual(_request.method, "POST")
+                calls.append(1)
+                if len(calls) == 1:
+                    return httpx.Response(code, json={"error": {"message": "retry"}})
+                return success_response()
 
-        def always_429(request: httpx.Request) -> httpx.Response:
-            always_429_calls.append(1)
-            return httpx.Response(429, json={"error": {"message": "rate limit"}})
+            sleep_calls: list[float] = []
+            with self.subTest(status_code=status_code):
+                result = run_with_handler(transient_then_ok, sleep_calls)
+                self.assertEqual(result, "Recovered answer")
+                self.assertEqual(len(calls), 2)
+                self.assertEqual(sleep_calls, [RETRY_INITIAL_DELAY_SECONDS])
 
-        with self.assertRaisesRegex(GeminiAPIError, "rate limit"):
-            run_with_handler(always_429)
-        self.assertEqual(len(always_429_calls), 2)
+        for retry_after, expected_delay in (
+            ("1", 1.0),
+            ("30", RETRY_MAX_DELAY_SECONDS),
+        ):
+            calls = []
 
-        # Network failure -> retried once (2 total attempts)
-        network_calls: list[int] = []
+            def rate_limit_then_ok(
+                _request: httpx.Request, delay_header: str = retry_after
+            ) -> httpx.Response:
+                self.assertEqual(_request.method, "POST")
+                calls.append(1)
+                if len(calls) == 1:
+                    return httpx.Response(
+                        429,
+                        headers={"Retry-After": delay_header},
+                        json={"error": {"message": "rate limit"}},
+                    )
+                return success_response()
 
-        def network_fail(request: httpx.Request) -> httpx.Response:
-            network_calls.append(1)
-            raise httpx.ConnectError("connection dropped", request=request)
+            sleep_calls = []
+            with self.subTest(retry_after=retry_after):
+                result = run_with_handler(rate_limit_then_ok, sleep_calls)
+                self.assertEqual(result, "Recovered answer")
+                self.assertEqual(len(calls), 2)
+                self.assertEqual(sleep_calls, [expected_delay])
+
+        calls = []
+
+        def persistent_503(_request: httpx.Request) -> httpx.Response:
+            self.assertEqual(_request.method, "POST")
+            calls.append(1)
+            return httpx.Response(503, json={"error": {"message": "unavailable"}})
+
+        with self.assertRaisesRegex(GeminiAPIError, "temporarily unavailable"):
+            run_with_handler(persistent_503)
+        self.assertEqual(len(calls), 2)
+
+        calls = []
+
+        def persistent_504(_request: httpx.Request) -> httpx.Response:
+            self.assertEqual(_request.method, "POST")
+            calls.append(1)
+            return httpx.Response(504, json={"error": {"message": "gateway timeout"}})
+
+        with self.assertRaisesRegex(GeminiAPIError, "timed out"):
+            run_with_handler(persistent_504)
+        self.assertEqual(len(calls), 2)
+
+        calls = []
+
+        def connection_dropped(_request: httpx.Request) -> httpx.Response:
+            calls.append(1)
+            raise httpx.ConnectError("connection dropped", request=_request)
 
         with self.assertRaisesRegex(GeminiAPIError, "network error"):
-            run_with_handler(network_fail)
-        self.assertEqual(len(network_calls), 2)
+            run_with_handler(connection_dropped)
+        self.assertEqual(len(calls), 1)
 
-        # Auth failure (401) -> permanent error, 1 attempt only
-        auth_calls: list[int] = []
+        calls = []
 
-        def auth_fail(request: httpx.Request) -> httpx.Response:
-            auth_calls.append(1)
+        def request_timed_out(_request: httpx.Request) -> httpx.Response:
+            calls.append(1)
+            raise httpx.ReadTimeout("read timed out", request=_request)
+
+        with self.assertRaisesRegex(GeminiAPIError, "timed out"):
+            run_with_handler(request_timed_out)
+        self.assertEqual(len(calls), 1)
+
+        calls = []
+
+        def auth_failed(_request: httpx.Request) -> httpx.Response:
+            self.assertEqual(_request.method, "POST")
+            calls.append(1)
             return httpx.Response(401, json={"error": {"message": "bad key"}})
 
         with self.assertRaisesRegex(GeminiAPIError, "authentication failed"):
-            run_with_handler(auth_fail)
-        self.assertEqual(len(auth_calls), 1)
+            run_with_handler(auth_failed)
+        self.assertEqual(len(calls), 1)
+
+    def test_total_timeout_skips_retry_when_backoff_would_exceed_deadline(self) -> None:
+        request = httpx.Request("POST", "https://example.invalid/interactions")
+        rate_limit = _interactions_errors.RateLimitError(
+            "rate limited",
+            response=httpx.Response(429, request=request),
+            body=None,
+        )
+        client = Mock()
+        client.interactions.create.side_effect = rate_limit
+        with (
+            patch("core.llm_client.get_gemini_api_key", return_value="test-key"),
+            patch("core.llm_client.genai.Client", return_value=client),
+            patch("core.llm_client.time.monotonic", return_value=100.0),
+            patch("core.llm_client.time.sleep") as sleep,
+        ):
+            with self.assertRaisesRegex(GeminiAPIError, "rate limit"):
+                generate_text(
+                    "Explain photosynthesis",
+                    retry_attempts=2,
+                    total_timeout_seconds=0.1,
+                )
+
+        client.interactions.create.assert_called_once()
+        sleep.assert_not_called()
+        client.close.assert_called_once()
 
 
 class StructuredResponseTests(unittest.TestCase):

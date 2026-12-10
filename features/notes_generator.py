@@ -128,6 +128,7 @@ def _generate_notes(
             json_mode=True,
             request_timeout_seconds=180,
             retry_attempts=2,
+            total_timeout_seconds=185,
         )
         st.session_state["notes_result"] = parse_notes_response(response)
 

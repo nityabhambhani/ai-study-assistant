@@ -468,6 +468,7 @@ class StudyAssistantUITests(unittest.TestCase):
         self.assertIn("primary source", prompt)
         self.assertEqual(generate.call_args.kwargs["request_timeout_seconds"], 180)
         self.assertEqual(generate.call_args.kwargs["retry_attempts"], 2)
+        self.assertEqual(generate.call_args.kwargs["total_timeout_seconds"], 185)
         self.assertTrue(at.code)
         self.assertTrue(any(item.label == "Download Markdown" for item in at.get("download_button")))
         self.assertTrue(any(item.label == "Download Text" for item in at.get("download_button")))

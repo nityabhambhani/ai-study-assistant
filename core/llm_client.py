@@ -1,12 +1,14 @@
 """Reliable wrapper around the Google Gemini Interactions API."""
 
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 import time
 from typing import Any
 
 from google import genai
 from google.genai import _interactions_errors, errors, types
 
-from config.settings import get_gemini_api_key
+from config.settings import GeminiAPIKeyLookupError, get_gemini_api_key
 
 try:
     import httpx
@@ -40,13 +42,11 @@ class GeminiAPIError(RuntimeError):
     """Raised when a Gemini request cannot be completed safely."""
 
 
-def _build_http_options(retry_attempts: int) -> types.HttpOptions:
-    """Build bounded HTTP retry options for transient errors only."""
+def _build_http_options() -> types.HttpOptions:
+    """Disable SDK retries so only safe, classified retries are applied below."""
     return types.HttpOptions(
         retry_options=types.HttpRetryOptions(
-            attempts=retry_attempts,
-            initial_delay=RETRY_INITIAL_DELAY_SECONDS,
-            max_delay=RETRY_MAX_DELAY_SECONDS,
+            attempts=1,
             http_status_codes=list(TRANSIENT_HTTP_STATUS_CODES),
         )
     )
@@ -59,6 +59,49 @@ def _extract_status_code(exc: Exception) -> int | None:
         if isinstance(value, int) and value > 0:
             return value
     return None
+
+
+def _retry_after_seconds(exc: Exception) -> float | None:
+    """Return a bounded delay from an HTTP Retry-After header, if present."""
+    response = getattr(exc, "response", None)
+    headers = getattr(response, "headers", None)
+    value = headers.get("Retry-After") if headers is not None else None
+    if not isinstance(value, str) or not value.strip():
+        return None
+
+    try:
+        delay = float(int(value))
+    except (ValueError, OverflowError):
+        try:
+            retry_at = parsedate_to_datetime(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if retry_at.tzinfo is None:
+            retry_at = retry_at.replace(tzinfo=timezone.utc)
+        delay = (retry_at - datetime.now(timezone.utc)).total_seconds()
+
+    return min(max(delay, 0.0), RETRY_MAX_DELAY_SECONDS)
+
+
+def _retry_delay_seconds(retry_number: int, exc: Exception) -> float:
+    """Use a capped exponential delay, preferring a valid server Retry-After."""
+    retry_after = _retry_after_seconds(exc)
+    if retry_after is not None:
+        return retry_after
+
+    exponent = max(retry_number - 1, 0)
+    return min(
+        RETRY_INITIAL_DELAY_SECONDS * (2**exponent),
+        RETRY_MAX_DELAY_SECONDS,
+    )
+
+
+def _is_retryable_http_error(exc: Exception) -> bool:
+    """Retry only explicit transient HTTP responses, not ambiguous transport failures."""
+    return (
+        getattr(exc, "response", None) is not None
+        and _extract_status_code(exc) in TRANSIENT_HTTP_STATUS_CODES
+    )
 
 
 def _contains_blocked_marker(text: str) -> bool:
@@ -205,26 +248,6 @@ def _extract_output_text(response: Any) -> str:
     return text.strip()
 
 
-def _is_retryable_connection_error(exc: Exception) -> bool:
-    """Return True for non-timeout network errors not already retried by the SDK."""
-    timeout_types: tuple[type[BaseException], ...] = (
-        TimeoutError,
-        _interactions_errors.APITimeoutError,
-    )
-    if httpx is not None:
-        timeout_types = (*timeout_types, httpx.TimeoutException)
-    if isinstance(exc, timeout_types):
-        return False
-
-    network_types: tuple[type[BaseException], ...] = (
-        ConnectionError,
-        _interactions_errors.APIConnectionError,
-    )
-    if httpx is not None:
-        network_types = (*network_types, httpx.NetworkError)
-    return isinstance(exc, network_types)
-
-
 def generate_text(
     prompt: str,
     *,
@@ -233,12 +256,16 @@ def generate_text(
     json_mode: bool = False,
     request_timeout_seconds: float | None = DEFAULT_TIMEOUT_SECONDS,
     retry_attempts: int | None = DEFAULT_RETRY_ATTEMPTS,
+    total_timeout_seconds: float | None = None,
 ) -> str:
     """Generate text with Gemini, raising a clear error if setup or the request fails."""
     if not isinstance(prompt, str) or not prompt.strip():
         raise ValueError("Prompt must not be empty.")
 
-    api_key = get_gemini_api_key()
+    try:
+        api_key = get_gemini_api_key()
+    except GeminiAPIKeyLookupError as exc:
+        raise GeminiAPIError(str(exc)) from None
     if not api_key:
         raise GeminiAPIError(
             "Gemini is not configured. Add your API key as GEMINI_API_KEY in the "
@@ -253,6 +280,9 @@ def generate_text(
     if effective_timeout <= 0:
         raise ValueError("Request timeout must be greater than zero.")
 
+    if total_timeout_seconds is not None and total_timeout_seconds <= 0:
+        raise ValueError("Total timeout must be greater than zero.")
+
     effective_attempts = (
         DEFAULT_RETRY_ATTEMPTS if retry_attempts is None else retry_attempts
     )
@@ -261,12 +291,26 @@ def generate_text(
             f"Retry attempts must be between 1 and {MAX_RETRY_ATTEMPTS}."
         )
 
+    deadline = (
+        time.monotonic() + total_timeout_seconds
+        if total_timeout_seconds is not None
+        else None
+    )
     client = genai.Client(
         api_key=api_key,
-        http_options=_build_http_options(effective_attempts),
+        http_options=_build_http_options(),
     )
     try:
         for attempt in range(1, effective_attempts + 1):
+            attempt_timeout = effective_timeout
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise GeminiAPIError(
+                        "The Gemini request timed out. Please try again."
+                    )
+                attempt_timeout = min(attempt_timeout, remaining)
+
             try:
                 response = client.interactions.create(
                     api_version="v1beta",
@@ -278,7 +322,7 @@ def generate_text(
                         if json_mode
                         else None
                     ),
-                    timeout=effective_timeout,
+                    timeout=attempt_timeout,
                 )
                 return _extract_output_text(response)
             except GeminiAPIError:
@@ -286,9 +330,12 @@ def generate_text(
             except Exception as exc:
                 if (
                     attempt < effective_attempts
-                    and _is_retryable_connection_error(exc)
+                    and _is_retryable_http_error(exc)
                 ):
-                    time.sleep(RETRY_INITIAL_DELAY_SECONDS)
+                    delay = _retry_delay_seconds(attempt, exc)
+                    if deadline is not None and delay >= deadline - time.monotonic():
+                        raise _classify_exception(exc) from exc
+                    time.sleep(delay)
                     continue
                 raise _classify_exception(exc) from exc
     finally:

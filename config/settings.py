@@ -17,6 +17,10 @@ ACADEMIC_LEVEL_OPTIONS: tuple[str, ...] = ("School", "Undergraduate", "Advanced"
 _PLACEHOLDER_API_KEY = "your_gemini_api_key_here"
 
 
+class GeminiAPIKeyLookupError(RuntimeError):
+    """Raised when the configured API key cannot be read from Streamlit secrets."""
+
+
 @dataclass(frozen=True)
 class FeatureSpec:
     """Metadata describing a study assistant module."""
@@ -75,19 +79,19 @@ def get_gemini_api_key() -> str | None:
 
     try:
         import streamlit as st
-        from streamlit.errors import StreamlitAPIException, StreamlitSecretNotFoundError
+        from streamlit.errors import StreamlitSecretNotFoundError
+    except ImportError:
+        raise GeminiAPIKeyLookupError(
+            "Unable to access Streamlit secrets to check GEMINI_API_KEY."
+        ) from None
 
+    try:
         secret_value = st.secrets.get("GEMINI_API_KEY")
-    except (
-        ImportError,
-        KeyError,
-        FileNotFoundError,
-        RuntimeError,
-        StreamlitAPIException,
-        StreamlitSecretNotFoundError,
-    ):
+    except (KeyError, FileNotFoundError, StreamlitSecretNotFoundError):
         return None
     except Exception:
-        return None
+        raise GeminiAPIKeyLookupError(
+            "Unable to read GEMINI_API_KEY from Streamlit secrets."
+        ) from None
 
     return _normalize_api_key(secret_value)
